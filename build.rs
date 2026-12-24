@@ -302,14 +302,14 @@ fn build_version_info_bytes() -> Vec<u8> {
     fixed.extend_from_slice(&0x0000_0000u32.to_le_bytes()); // dwFileDateLS
 
     let strings = vec![
-        build_ver_string("CompanyName", "DiM-SoTiS"),
+        build_ver_string("CompanyName", "88"),
         build_ver_string(
             "FileDescription",
             "KeyFlip — Private Zero-Network Keyboard Layout Switcher",
         ),
         build_ver_string("FileVersion", &file_ver_str),
         build_ver_string("InternalName", "keyflip"),
-        build_ver_string("LegalCopyright", "Copyright © 2026 DiM-SoTiS"),
+        build_ver_string("LegalCopyright", "Copyright © 2026 88"),
         build_ver_string("OriginalFilename", "keyflip.exe"),
         build_ver_string("ProductName", "KeyFlip"),
         build_ver_string("ProductVersion", &pkg_ver),

@@ -1,6 +1,6 @@
 [package]
 name = "keyflip"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2021"
 description = "KeyFlip — Private Zero-Network Keyboard Layout Switcher & Converter (RU <-> EN) for Windows 11."
 
