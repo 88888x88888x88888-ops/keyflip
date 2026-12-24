@@ -16,6 +16,7 @@ use crate::focus::{
     active_layout_hkl, is_hkl_en, is_hkl_ru, is_ru_en_pair_only, next_layout_hkl,
     translate_key_for_hkl, ContextMonitor,
 };
+use crate::hotkeys::{HotkeyBinding, HotkeyConfig, HotkeySlot};
 use crate::mapper::key_from_vk_or_scan;
 use crate::ngram::{analyze_word, AutoSwitchDecision, TypingContext};
 use crate::snippets::{find_layout_agnostic_match, parse_cursor_macro, Snippet};
@@ -68,6 +69,7 @@ pub const WM_APP_FIX_CAPS: u32 = 0x8000 + 22;
 pub const WM_APP_EXPAND_SNIPPET: u32 = 0x8000 + 24;
 pub const WM_APP_AUTO_CONVERT: u32 = 0x8000 + 25;
 pub const WM_APP_TRANSLIT_SELECTION: u32 = 0x8000 + 26;
+pub const WM_APP_HOTKEY_RECORDED: u32 = 0x8000 + 27;
 
 #[repr(C)]
 struct KbdLlHookStruct {
@@ -101,6 +103,9 @@ pub struct HookRuntime {
     snippets_in_passwords: Arc<AtomicBool>,
     snippets: Arc<Mutex<Vec<Snippet>>>,
     exceptions: Arc<Mutex<HashSet<String>>>,
+    hotkeys: Arc<Mutex<HotkeyConfig>>,
+    recording_slot: Arc<Mutex<Option<HotkeySlot>>>,
+    last_recorded: Arc<Mutex<Option<(HotkeySlot, Option<HotkeyBinding>)>>>,
     ctx_monitor: Arc<ContextMonitor>,
     ring: WordRingBuffer,
     lshift_down: bool,
@@ -243,6 +248,9 @@ pub fn install_hooks(
     snippets_in_passwords: Arc<AtomicBool>,
     snippets: Arc<Mutex<Vec<Snippet>>>,
     exceptions: Arc<Mutex<HashSet<String>>>,
+    hotkeys: Arc<Mutex<HotkeyConfig>>,
+    recording_slot: Arc<Mutex<Option<HotkeySlot>>>,
+    last_recorded: Arc<Mutex<Option<(HotkeySlot, Option<HotkeyBinding>)>>>,
     ctx_monitor: Arc<ContextMonitor>,
 ) -> Option<InstalledHooks> {
     HOOK_STATE.with(|cell| {
@@ -255,6 +263,9 @@ pub fn install_hooks(
             snippets_in_passwords,
             snippets,
             exceptions,
+            hotkeys,
+            recording_slot,
+            last_recorded,
             ctx_monitor,
             ring: WordRingBuffer::new(),
             lshift_down: false,
@@ -454,35 +465,76 @@ extern "system" fn keyboard_hook_proc(n_code: i32, w_param: usize, l_param: isiz
             return false;
         }
 
-        // Hotkeys on Pause/Break (disabled during privacy pause)
-        if vk == VK_PAUSE {
-            if priv_paused {
-                return false;
-            }
-            if is_down {
-                let shift = is_key_down_sync(VK_SHIFT);
-                let alt = is_key_down_sync(VK_MENU);
-                let ctrl = is_key_down_sync(VK_CONTROL);
-                if ctrl {
+        // Hotkey recording mode (intercepts the next non-modifier key combo)
+        if is_down {
+            let rec_opt = rt.recording_slot.try_lock().ok().and_then(|g| *g);
+            if let Some(slot) = rec_opt {
+                let is_mod = matches!(
+                    vk,
+                    VK_LSHIFT | VK_RSHIFT | VK_LCONTROL | VK_RCONTROL | VK_LMENU | VK_RMENU
+                        | VK_LWIN | VK_RWIN
+                ) || vk == VK_SHIFT as u16
+                    || vk == VK_CONTROL as u16
+                    || vk == VK_MENU as u16;
+                if is_mod {
                     return false;
                 }
-                let post_msg = if alt {
-                    WM_APP_FIX_CAPS
-                } else if shift {
-                    WM_APP_CONVERT_SELECTION
+                let ctrl = is_key_down_sync(VK_CONTROL);
+                let alt = is_key_down_sync(VK_MENU);
+                let shift = is_key_down_sync(VK_SHIFT);
+                let binding = if vk == VK_ESCAPE {
+                    None
                 } else {
-                    WM_APP_CONVERT_WORD
+                    Some(HotkeyBinding::new(ctrl, alt, shift, vk))
                 };
-                rt.swallow_pause_up = true;
+                if let Ok(mut g) = rt.recording_slot.try_lock() {
+                    *g = None;
+                }
+                if let Ok(mut g) = rt.last_recorded.try_lock() {
+                    *g = Some((slot, binding));
+                }
+                rt.swallow_vk_up = Some(vk);
+                unsafe {
+                    PostMessageW(rt.main_hwnd, WM_APP_HOTKEY_RECORDED, 0, 0);
+                }
+                return true;
+            }
+        }
+
+        // Custom configurable hotkeys (disabled during privacy pause)
+        if is_down && !priv_paused {
+            let ctrl = is_key_down_sync(VK_CONTROL);
+            let alt = is_key_down_sync(VK_MENU);
+            let shift = is_key_down_sync(VK_SHIFT);
+            let matched = rt
+                .hotkeys
+                .try_lock()
+                .ok()
+                .and_then(|hk| hk.match_slot(vk, ctrl, alt, shift));
+            if let Some(slot) = matched {
+                let post_msg = match slot {
+                    HotkeySlot::ConvertWord => WM_APP_CONVERT_WORD,
+                    HotkeySlot::ConvertSelection => WM_APP_CONVERT_SELECTION,
+                    HotkeySlot::TranslitSelection => WM_APP_TRANSLIT_SELECTION,
+                    HotkeySlot::FixCaps => WM_APP_FIX_CAPS,
+                };
+                if slot == HotkeySlot::TranslitSelection {
+                    rt.clear_and_zeroize();
+                }
+                if vk == VK_PAUSE {
+                    rt.swallow_pause_up = true;
+                } else {
+                    rt.swallow_vk_up = Some(vk);
+                }
                 unsafe {
                     PostMessageW(rt.main_hwnd, post_msg, 0, 0);
                 }
                 return true;
-            } else if is_up && rt.swallow_pause_up {
-                rt.swallow_pause_up = false;
-                return true;
             }
-            return false;
+        }
+        if is_up && vk == VK_PAUSE && rt.swallow_pause_up {
+            rt.swallow_pause_up = false;
+            return true;
         }
 
         if !is_down {
@@ -495,16 +547,6 @@ extern "system" fn keyboard_hook_proc(n_code: i32, w_param: usize, l_param: isiz
         if ctrl_down || alt_down || lwin_down {
             rt.clear_and_zeroize();
             return false;
-        }
-
-        // Shift + Tab: transliterate selected Russian text (replays Shift+Tab if nothing Russian is selected)
-        if vk == VK_TAB && !priv_paused && is_key_down_sync(VK_SHIFT) {
-            rt.clear_and_zeroize();
-            rt.swallow_vk_up = Some(VK_TAB);
-            unsafe {
-                PostMessageW(rt.main_hwnd, WM_APP_TRANSLIT_SELECTION, 0, 0);
-            }
-            return true;
         }
 
         // Check layout-agnostic Auto-Replacement snippet expansion on Space / Tab / Enter

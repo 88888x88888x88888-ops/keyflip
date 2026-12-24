@@ -6,6 +6,7 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::hotkeys::{HotkeyBinding, HotkeyConfig};
 use crate::i18n::{detect_system_lang, Lang};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +22,7 @@ pub struct AppConfig {
     pub snippets_enabled: bool,
     pub snippets_in_passwords: bool,
     pub tray_flag_icons: bool,
+    pub hotkeys: HotkeyConfig,
 }
 
 impl Default for AppConfig {
@@ -37,6 +39,7 @@ impl Default for AppConfig {
             snippets_enabled: true,
             snippets_in_passwords: true,
             tray_flag_icons: true,
+            hotkeys: HotkeyConfig::default(),
         }
     }
 }
@@ -136,6 +139,30 @@ pub fn parse_config_toml(raw: &str) -> Result<AppConfig, ()> {
                 cfg.tray_flag_icons = parse_bool(val).ok_or(())?;
                 parsed_any_valid = true;
             }
+            "hk_convert_word" => {
+                if let Some(b) = HotkeyBinding::parse(val) {
+                    cfg.hotkeys.convert_word = b;
+                    parsed_any_valid = true;
+                }
+            }
+            "hk_convert_selection" => {
+                if let Some(b) = HotkeyBinding::parse(val) {
+                    cfg.hotkeys.convert_selection = b;
+                    parsed_any_valid = true;
+                }
+            }
+            "hk_translit_selection" => {
+                if let Some(b) = HotkeyBinding::parse(val) {
+                    cfg.hotkeys.translit_selection = b;
+                    parsed_any_valid = true;
+                }
+            }
+            "hk_fix_caps" => {
+                if let Some(b) = HotkeyBinding::parse(val) {
+                    cfg.hotkeys.fix_caps = b;
+                    parsed_any_valid = true;
+                }
+            }
             _ => {}
         }
     }
@@ -164,7 +191,11 @@ pub fn serialize_config_toml(cfg: &AppConfig) -> String {
          sound_enabled = {}\n\
          snippets_enabled = {}\n\
          snippets_in_passwords = {}\n\
-         tray_flag_icons = {}\n",
+         tray_flag_icons = {}\n\
+         hk_convert_word = \"{}\"\n\
+         hk_convert_selection = \"{}\"\n\
+         hk_translit_selection = \"{}\"\n\
+         hk_fix_caps = \"{}\"\n",
         cfg.auto_switch,
         cfg.double_shift_hotkey,
         cfg.caret_hud_enabled,
@@ -174,7 +205,11 @@ pub fn serialize_config_toml(cfg: &AppConfig) -> String {
         cfg.sound_enabled,
         cfg.snippets_enabled,
         cfg.snippets_in_passwords,
-        cfg.tray_flag_icons
+        cfg.tray_flag_icons,
+        cfg.hotkeys.convert_word.to_config_str(),
+        cfg.hotkeys.convert_selection.to_config_str(),
+        cfg.hotkeys.translit_selection.to_config_str(),
+        cfg.hotkeys.fix_caps.to_config_str()
     )
 }
 

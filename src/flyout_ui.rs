@@ -8,6 +8,7 @@ use crate::glass::{
     SEG_ACTIVE_BG, SEG_ACTIVE_INK, SEG_TRACK, TEXT_EYEBROW, TEXT_MUTED, TEXT_PRIMARY,
     TEXT_SECONDARY, TEXT_TITLE,
 };
+use crate::hotkeys::{HotkeyConfig, HotkeySlot};
 use crate::i18n::{strings, Lang};
 use crate::updater::{current_version, UpdateState};
 
@@ -47,6 +48,8 @@ pub enum ControlId {
     Update,
     GitHub,
     Exit,
+    EditHotkey(HotkeySlot),
+    ResetHotkeys,
 }
 
 #[derive(Clone, Debug)]
@@ -71,6 +74,8 @@ pub struct FlyoutViewModel {
     pub import_notice: Option<String>,
     pub last_undone_token: Option<String>,
     pub update_state: UpdateState,
+    pub hotkeys: HotkeyConfig,
+    pub recording_hotkey: Option<HotkeySlot>,
     pub hovered: Option<ControlId>,
 }
 
@@ -121,8 +126,27 @@ pub fn compute_layout(vm: &FlyoutViewModel) -> FlyoutLayout {
         let about_privacy_card = Rect::new(PAD_X, y, FLYOUT_WIDTH - PAD_X, y + 92);
         y += 92 + 10;
 
-        let about_hotkeys_card = Rect::new(PAD_X, y, FLYOUT_WIDTH - PAD_X, y + 140);
-        y += 140 + 10;
+        let about_hotkeys_card = Rect::new(PAD_X, y, FLYOUT_WIDTH - PAD_X, y + 144);
+        let reset_hk_rc = Rect::new(about_hotkeys_card.right - 74, about_hotkeys_card.top + 6, about_hotkeys_card.right - 10, about_hotkeys_card.top + 26);
+        hits.push(HitRegion {
+            id: ControlId::ResetHotkeys,
+            rect: reset_hk_rc,
+        });
+        let slots = [
+            HotkeySlot::ConvertWord,
+            HotkeySlot::ConvertSelection,
+            HotkeySlot::TranslitSelection,
+            HotkeySlot::FixCaps,
+        ];
+        for (idx, slot) in slots.iter().enumerate() {
+            let ry = about_hotkeys_card.top + 32 + (idx as i32) * 26;
+            let kpill = Rect::new(about_hotkeys_card.left + 12, ry + 2, about_hotkeys_card.left + 142, ry + 22);
+            hits.push(HitRegion {
+                id: ControlId::EditHotkey(*slot),
+                rect: kpill,
+            });
+        }
+        y += 144 + 10;
 
         let about_meta_card = Rect::new(PAD_X, y, FLYOUT_WIDTH - PAD_X, y + 48);
         let upd_btn = Rect::new(FLYOUT_WIDTH - PAD_X - 166, y + 10, FLYOUT_WIDTH - PAD_X - 10, y + 38);
@@ -540,7 +564,7 @@ pub fn render_flyout_to_canvas(vm: &FlyoutViewModel) -> Canvas32 {
         let hk = layout.about_hotkeys_card;
         c.fill_round_rect(hk, 14.0, Some(GLASS_CARD), Some(GLASS_RIM));
         c.draw_text(
-            Rect::new(hk.left + 12, hk.top + 8, hk.right - 12, hk.top + 26),
+            Rect::new(hk.left + 12, hk.top + 8, hk.right - 82, hk.top + 26),
             s.about_hotkeys_title,
             12,
             700,
@@ -549,19 +573,51 @@ pub fn render_flyout_to_canvas(vm: &FlyoutViewModel) -> Canvas32 {
             false,
             TEXT_TITLE,
         );
+        let reset_rc = Rect::new(hk.right - 74, hk.top + 6, hk.right - 10, hk.top + 26);
+        draw_pill_button_size(
+            &mut c,
+            reset_rc,
+            if vm.lang == Lang::Ru { "Сброс" } else { "Reset" },
+            10,
+            if vm.hovered == Some(ControlId::ResetHotkeys) { GLASS_PILL_HOVER } else { GLASS_PILL_BG },
+            GLASS_RIM,
+            TEXT_SECONDARY,
+        );
         let rows = [
-            (s.hk_word, s.hk_word_desc),
-            (s.hk_sel, s.hk_sel_desc),
-            (s.hk_translit, s.hk_translit_desc),
-            (s.hk_caps, s.hk_caps_desc),
+            (HotkeySlot::ConvertWord, s.hk_word_desc),
+            (HotkeySlot::ConvertSelection, s.hk_sel_desc),
+            (HotkeySlot::TranslitSelection, s.hk_translit_desc),
+            (HotkeySlot::FixCaps, s.hk_caps_desc),
         ];
-        for (idx, (key, desc)) in rows.iter().enumerate() {
-            let ry = hk.top + 30 + (idx as i32) * 26;
-            let kpill = Rect::new(hk.left + 12, ry + 2, hk.left + 132, ry + 22);
-            c.fill_round_rect(kpill, 6.0, Some(GLASS_PILL_BG), Some(GLASS_RIM));
-            c.draw_text(kpill, key, 11, 600, true, TextAlign::Center, false, ACCENT_SKY);
+        for (idx, (slot, desc)) in rows.iter().enumerate() {
+            let ry = hk.top + 32 + (idx as i32) * 26;
+            let kpill = Rect::new(hk.left + 12, ry + 2, hk.left + 142, ry + 22);
+            let is_rec = vm.recording_hotkey == Some(*slot);
+            let is_hov = vm.hovered == Some(ControlId::EditHotkey(*slot));
+            let (pbg, pbrd, pfg) = if is_rec {
+                (
+                    RgbaCol::rgba(60, 40, 14, 220),
+                    ACCENT_AMBER,
+                    ACCENT_AMBER,
+                )
+            } else if is_hov {
+                (GLASS_PILL_HOVER, ACCENT_SKY, TEXT_TITLE)
+            } else {
+                (GLASS_PILL_BG, GLASS_RIM, ACCENT_SKY)
+            };
+            let key_label = if is_rec {
+                if vm.lang == Lang::Ru {
+                    "Нажмите...".to_string()
+                } else {
+                    "Press keys...".to_string()
+                }
+            } else {
+                vm.hotkeys.get(*slot).display_label()
+            };
+            c.fill_round_rect(kpill, 6.0, Some(pbg), Some(pbrd));
+            c.draw_text(kpill, &key_label, 10, 600, !is_rec, TextAlign::Center, false, pfg);
             c.draw_text(
-                Rect::new(hk.left + 140, ry, hk.right - 10, ry + 24),
+                Rect::new(hk.left + 150, ry, hk.right - 10, ry + 24),
                 desc,
                 11,
                 400,
@@ -832,6 +888,8 @@ mod tests {
             import_notice: None,
             last_undone_token: None,
             update_state: UpdateState::Idle,
+            hotkeys: HotkeyConfig::default(),
+            recording_hotkey: None,
             hovered: None,
         }
     }

@@ -36,8 +36,10 @@ use crate::focus::{
 use crate::glass::{apply_frosted_backdrop, Rect};
 use crate::hook::{
     install_hooks, with_hook_runtime, InstalledHooks, WM_APP_AUTO_CONVERT, WM_APP_CONVERT_SELECTION,
-    WM_APP_CONVERT_WORD, WM_APP_EXPAND_SNIPPET, WM_APP_FIX_CAPS, WM_APP_TRANSLIT_SELECTION,
+    WM_APP_CONVERT_WORD, WM_APP_EXPAND_SNIPPET, WM_APP_FIX_CAPS, WM_APP_HOTKEY_RECORDED,
+    WM_APP_TRANSLIT_SELECTION,
 };
+use crate::hotkeys::{HotkeyBinding, HotkeyConfig, HotkeySlot};
 use crate::hud::{create_caret_hud_window, play_tactile_cue, show_caret_badge, show_caret_badge_code};
 use crate::i18n::{strings, Lang};
 use crate::icon::{create_layout_flag_icon, create_tray_icon, TrayIconKind};
@@ -564,6 +566,9 @@ struct AppState {
     import_notice: Mutex<Option<String>>,
     last_undone_token: Mutex<Option<String>>,
     update_state: Mutex<UpdateState>,
+    hotkeys: Arc<Mutex<HotkeyConfig>>,
+    recording_slot: Arc<Mutex<Option<HotkeySlot>>>,
+    last_recorded: Arc<Mutex<Option<(HotkeySlot, Option<HotkeyBinding>)>>>,
     hovered: Mutex<Option<ControlId>>,
     tray_hwnd: Mutex<Hwnd>,
     flyout_hwnd: Mutex<Hwnd>,
@@ -631,6 +636,8 @@ impl AppState {
             import_notice: self.import_notice.lock().unwrap().clone(),
             last_undone_token: self.last_undone_token.lock().unwrap().clone(),
             update_state: self.update_state.lock().unwrap().clone(),
+            hotkeys: *self.hotkeys.lock().unwrap(),
+            recording_hotkey: *self.recording_slot.lock().unwrap(),
             hovered: *self.hovered.lock().unwrap(),
         }
     }
@@ -1062,6 +1069,24 @@ impl AppState {
             ControlId::Update => {
                 self.trigger_manual_update();
             }
+            ControlId::EditHotkey(slot) => {
+                let mut rec = self.recording_slot.lock().unwrap();
+                if *rec == Some(slot) {
+                    *rec = None;
+                } else {
+                    *rec = Some(slot);
+                }
+                drop(rec);
+                self.repaint_flyout_if_visible();
+            }
+            ControlId::ResetHotkeys => {
+                let def = HotkeyConfig::default();
+                *self.hotkeys.lock().unwrap() = def;
+                *self.recording_slot.lock().unwrap() = None;
+                self.config.lock().unwrap().hotkeys = def;
+                self.persist_config();
+                self.repaint_flyout_if_visible();
+            }
             ControlId::Exit => unsafe {
                 PostQuitMessage(0);
             },
@@ -1171,6 +1196,19 @@ extern "system" fn tray_wnd_proc(
         }
         WM_APP_UPDATE_DONE => {
             if let Some(app) = get_app() {
+                app.repaint_flyout_if_visible();
+            }
+            return 0;
+        }
+        WM_APP_HOTKEY_RECORDED => {
+            if let Some(app) = get_app() {
+                if let Some((slot, binding_opt)) = app.last_recorded.lock().unwrap().take() {
+                    if let Some(binding) = binding_opt {
+                        app.hotkeys.lock().unwrap().set(slot, binding);
+                        app.config.lock().unwrap().hotkeys.set(slot, binding);
+                        app.persist_config();
+                    }
+                }
                 app.repaint_flyout_if_visible();
             }
             return 0;
@@ -1556,6 +1594,9 @@ extern "system" fn flyout_wnd_proc(
         WM_ERASEBKGND => return 1,
         WM_ACTIVATE => {
             if (w_param & 0xFFFF) == WA_INACTIVE {
+                if let Some(app) = get_app() {
+                    *app.recording_slot.lock().unwrap() = None;
+                }
                 unsafe {
                     ShowWindow(hwnd, SW_HIDE);
                 }
@@ -1670,6 +1711,10 @@ pub fn run_app() {
     let snippets_enabled = Arc::new(AtomicBool::new(cfg.snippets_enabled));
     let snippets_in_passwords = Arc::new(AtomicBool::new(cfg.snippets_in_passwords));
     let snippets = Arc::new(Mutex::new(initial_snippets));
+    let hotkeys = Arc::new(Mutex::new(cfg.hotkeys));
+    let recording_slot: Arc<Mutex<Option<HotkeySlot>>> = Arc::new(Mutex::new(None));
+    let last_recorded: Arc<Mutex<Option<(HotkeySlot, Option<HotkeyBinding>)>>> =
+        Arc::new(Mutex::new(None));
     let ctx_monitor = ContextMonitor::new(
         cfg.dev_shield_enabled,
         cfg.privacy_pause_enabled,
@@ -1704,6 +1749,9 @@ pub fn run_app() {
         import_notice: Mutex::new(None),
         last_undone_token: Mutex::new(None),
         update_state: Mutex::new(UpdateState::Idle),
+        hotkeys: Arc::clone(&hotkeys),
+        recording_slot: Arc::clone(&recording_slot),
+        last_recorded: Arc::clone(&last_recorded),
         hovered: Mutex::new(None),
         tray_hwnd: Mutex::new(null_mut()),
         flyout_hwnd: Mutex::new(null_mut()),
@@ -1810,6 +1858,9 @@ pub fn run_app() {
             Arc::clone(&snippets_in_passwords),
             Arc::clone(&snippets),
             Arc::clone(&exceptions),
+            Arc::clone(&hotkeys),
+            Arc::clone(&recording_slot),
+            Arc::clone(&last_recorded),
             Arc::clone(&ctx_monitor),
         );
         LIVE_HOOKS.with(|cell| {

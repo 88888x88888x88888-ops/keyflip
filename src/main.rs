@@ -8,6 +8,7 @@ mod flyout_ui;
 mod focus;
 mod glass;
 mod hook;
+mod hotkeys;
 mod hud;
 mod i18n;
 mod icon;
@@ -58,6 +59,8 @@ fn render_screenshots(out_dir: &Path) -> Result<(), String> {
             import_notice: None,
             last_undone_token: None,
             update_state: UpdateState::Idle,
+            hotkeys: crate::hotkeys::HotkeyConfig::default(),
+            recording_hotkey: None,
             hovered: None,
         };
         let canvas = render_flyout_to_canvas(&vm);
