@@ -12,7 +12,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crate::buffer::{ConvertPlan, KeyStroke, WordRingBuffer};
-use crate::focus::{is_current_layout_ru, ContextMonitor};
+use crate::focus::{
+    active_layout_hkl, is_hkl_en, is_hkl_ru, is_ru_en_pair_only, next_layout_hkl,
+    translate_key_for_hkl, ContextMonitor,
+};
 use crate::mapper::key_from_vk_or_scan;
 use crate::ngram::{analyze_word, AutoSwitchDecision, TypingContext};
 use crate::snippets::{find_layout_agnostic_match, parse_cursor_macro, Snippet};
@@ -103,6 +106,9 @@ pub struct HookRuntime {
     lshift_down: bool,
     lshift_clean_press: bool,
     last_lshift_tap: Option<Instant>,
+    rshift_down: bool,
+    rshift_clean_press: bool,
+    last_rshift_tap: Option<Instant>,
     swallow_pause_up: bool,
     swallow_vk_up: Option<u16>,
     pending_snippet: Option<(usize, String, usize)>,
@@ -119,14 +125,34 @@ impl HookRuntime {
     pub fn reset_transient_state(&mut self) {
         self.clear_and_zeroize();
         self.lshift_down = false;
+        self.rshift_down = false;
+        self.rshift_clean_press = false;
+        self.last_rshift_tap = None;
         self.swallow_pause_up = false;
         self.swallow_vk_up = None;
         self.pending_snippet = None;
         self.pending_auto = None;
     }
 
-    pub fn prepare_manual_convert(&mut self) -> Option<ConvertPlan> {
-        self.ring.prepare_manual_convert()
+    pub fn prepare_manual_convert(&mut self) -> Option<(ConvertPlan, isize)> {
+        if is_ru_en_pair_only() {
+            let plan = self.ring.prepare_manual_convert()?;
+            let target_hkl = crate::focus::installed_layouts()
+                .into_iter()
+                .find(|&h| is_hkl_ru(h) == plan.target_is_ru)
+                .unwrap_or(0);
+            return Some((plan, target_hkl));
+        }
+        let cur_hkl = {
+            let lh = self.ring.last_word_hkl();
+            if lh != 0 { lh } else { active_layout_hkl() }
+        };
+        let target_hkl = next_layout_hkl(cur_hkl)?;
+        let target_is_ru = is_hkl_ru(target_hkl);
+        let plan = self
+            .ring
+            .prepare_manual_convert_to_hkl(target_hkl, target_is_ru, translate_key_for_hkl)?;
+        Some((plan, target_hkl))
     }
 
     pub fn take_pending_snippet(&mut self) -> Option<(usize, String, usize)> {
@@ -234,6 +260,9 @@ pub fn install_hooks(
             lshift_down: false,
             lshift_clean_press: false,
             last_lshift_tap: None,
+            rshift_down: false,
+            rshift_clean_press: false,
+            last_rshift_tap: None,
             swallow_pause_up: false,
             swallow_vk_up: None,
             pending_snippet: None,
@@ -369,18 +398,54 @@ extern "system" fn keyboard_hook_proc(n_code: i32, w_param: usize, l_param: isiz
             return false;
         }
 
-        // Any other key invalidates clean double-Left-Shift sequence
+        // Double Right Shift detection (converts selection — great on tablets/laptops without Pause)
+        if vk == VK_RSHIFT {
+            if priv_paused {
+                rt.last_rshift_tap = None;
+                return false;
+            }
+            if is_down {
+                if !rt.rshift_down {
+                    rt.rshift_down = true;
+                    rt.rshift_clean_press = !is_key_down_sync(VK_CONTROL)
+                        && !is_key_down_sync(VK_MENU);
+                }
+            } else if is_up {
+                let was_clean = rt.rshift_down && rt.rshift_clean_press;
+                rt.rshift_down = false;
+                rt.rshift_clean_press = false;
+                if was_clean && rt.double_shift_enabled.load(Ordering::Relaxed) {
+                    let now = Instant::now();
+                    if let Some(prev) = rt.last_rshift_tap.take() {
+                        if now.duration_since(prev).as_millis() <= 320 {
+                            unsafe {
+                                PostMessageW(rt.main_hwnd, WM_APP_CONVERT_SELECTION, 0, 0);
+                            }
+                            return false;
+                        }
+                    }
+                    rt.last_rshift_tap = Some(now);
+                } else {
+                    rt.last_rshift_tap = None;
+                }
+            }
+            return false;
+        }
+
+        // Any other key invalidates clean double-Left/Right-Shift sequence
         if is_down {
             rt.lshift_clean_press = false;
+            rt.rshift_clean_press = false;
             if vk != VK_PAUSE {
                 rt.last_lshift_tap = None;
+                rt.last_rshift_tap = None;
             }
         }
 
         // Ignore bare modifier keys in buffer tracking
         if matches!(
             vk,
-            VK_RSHIFT | VK_LCONTROL | VK_RCONTROL | VK_LMENU | VK_RMENU | VK_LWIN | VK_RWIN
+            VK_LCONTROL | VK_RCONTROL | VK_LMENU | VK_RMENU | VK_LWIN | VK_RWIN
         ) || vk == VK_CONTROL as u16
             || vk == VK_SHIFT as u16
             || vk == VK_MENU as u16
@@ -473,6 +538,7 @@ extern "system" fn keyboard_hook_proc(n_code: i32, w_param: usize, l_param: isiz
                     rt.clear_and_zeroize();
                 } else {
                     if rt.auto_switch_enabled.load(Ordering::Relaxed)
+                        && is_ru_en_pair_only()
                         && !rt.ctx_monitor.dev_shield_active.load(Ordering::Relaxed)
                     {
                         if let Some((en, ru, typed_as_ru)) = rt.ring.latest_word_snapshot() {
@@ -517,8 +583,9 @@ extern "system" fn keyboard_hook_proc(n_code: i32, w_param: usize, l_param: isiz
                 }
                 let shift = is_key_down_sync(VK_SHIFT);
                 let caps = is_caps_on();
+                let cur_hkl = active_layout_hkl();
+                let typed_as_ru = is_hkl_ru(cur_hkl);
                 if let Some(mapped) = key_from_vk_or_scan(vk, scan, shift, caps) {
-                    let typed_as_ru = is_current_layout_ru();
                     rt.ring.push_key(KeyStroke {
                         vk,
                         scan_code: scan,
@@ -527,6 +594,18 @@ extern "system" fn keyboard_hook_proc(n_code: i32, w_param: usize, l_param: isiz
                         en_char: mapped.en_char,
                         ru_char: mapped.ru_char,
                         typed_as_ru,
+                        source_hkl: cur_hkl,
+                    });
+                } else if let Some(ch) = translate_key_for_hkl(vk, scan, shift, caps, cur_hkl) {
+                    rt.ring.push_key(KeyStroke {
+                        vk,
+                        scan_code: scan,
+                        shift,
+                        caps,
+                        en_char: ch,
+                        ru_char: ch,
+                        typed_as_ru: is_hkl_ru(cur_hkl) && !is_hkl_en(cur_hkl),
+                        source_hkl: cur_hkl,
                     });
                 } else {
                     rt.clear_and_zeroize();

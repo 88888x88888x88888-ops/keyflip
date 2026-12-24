@@ -16,6 +16,8 @@ pub struct KeyStroke {
     pub ru_char: char,
     /// True if this character currently appears on screen in Russian layout.
     pub typed_as_ru: bool,
+    /// Actual Windows HKL under which this key was pressed (0 in unit tests / legacy).
+    pub source_hkl: isize,
 }
 
 impl KeyStroke {
@@ -27,6 +29,7 @@ impl KeyStroke {
         en_char: '\0',
         ru_char: '\0',
         typed_as_ru: false,
+        source_hkl: 0,
     };
 
     #[inline]
@@ -422,6 +425,67 @@ impl WordRingBuffer {
         })
     }
 
+    /// Prepares a manual hotkey conversion to an explicit Windows `target_hkl` using a
+    /// caller-supplied translator closure (e.g. `ToUnicodeEx`). Works for ANY installed layout.
+    pub fn prepare_manual_convert_to_hkl(
+        &mut self,
+        target_hkl: isize,
+        target_is_ru: bool,
+        mut translate: impl FnMut(u16, u16, bool, bool, isize) -> Option<char>,
+    ) -> Option<ConvertPlan> {
+        if self.count == 0 {
+            return None;
+        }
+        if self.expand_depth == 0 {
+            if self.slots[self.count - 1].len == 0 {
+                return None;
+            }
+            self.expand_depth = 1;
+        } else if self.expand_depth < self.count {
+            self.expand_depth += 1;
+        }
+        self.expand_target_ru = target_is_ru;
+
+        let start = self.count - self.expand_depth;
+        let mut backspace_count = 0usize;
+        let mut replacement = String::new();
+
+        for idx in start..self.count {
+            let slot = &mut self.slots[idx];
+            backspace_count += slot.screen_char_count();
+            for k in &mut slot.keys[..slot.len] {
+                let ch = translate(k.vk, k.scan_code, k.shift, k.caps, target_hkl)
+                    .unwrap_or_else(|| k.char_for_dir(target_is_ru));
+                k.typed_as_ru = target_is_ru;
+                k.source_hkl = target_hkl;
+                replacement.push(ch);
+            }
+            for &s in &slot.seps[..slot.sep_len] {
+                replacement.push(s);
+            }
+        }
+
+        Some(ConvertPlan {
+            backspace_count,
+            replacement,
+            target_is_ru,
+            words_covered: self.expand_depth,
+            is_undo: false,
+            undone_original: None,
+        })
+    }
+
+    pub fn last_word_hkl(&self) -> isize {
+        if self.count == 0 {
+            return 0;
+        }
+        let slot = &self.slots[self.count - 1];
+        if slot.len == 0 {
+            return 0;
+        }
+        slot.keys[slot.len - 1].source_hkl
+    }
+
     fn push_new_empty_slot(&mut self) {
         if self.count < MAX_WORDS {
             self.slots[self.count].zeroize();
@@ -457,6 +521,7 @@ mod tests {
             en_char: m.en_char,
             ru_char: m.ru_char,
             typed_as_ru: false,
+            source_hkl: 0,
         }
     }
 

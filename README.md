@@ -23,10 +23,11 @@
    - Automatic hook recovery after sleep, hibernation, or Modern Standby (`WM_POWERBROADCAST` + timer gap guard).
    - Configurable toggle to allow snippet expansion inside password fields while keeping layout auto-switching strictly disabled there.
 
-3. **Tray Language Flags (`RU` / `EN`), Selection Transliteration & Clean `Win+V` Clipboard:**
-   - Displays crisp antialiased **Russian (`RU`)** and **US (`EN`)** flag icons in the Windows system tray synced in real time with the active window's keyboard layout (with a dimmed amber badge when paused).
-   - **Last-word conversion** (`Pause` or double `Left Shift`) uses atomic `SendInput` (`VK_BACK` + layout mapping) and **never touches the clipboard**; repeated presses expand across the last `2..5` words.
-   - **Selection layout conversion** (`Shift + Pause`), **Russian → Latin transliteration** (`Shift + Tab` when Russian text is selected; otherwise passes `Shift + Tab` through normally), and **CapsLock repair** (`Alt + Pause`) snapshot all HGLOBAL clipboard formats (including images and files), apply Windows 11 `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`, and `CanUploadToCloudClipboard = 0`, and restore the original clipboard bit-for-bit.
+3. **All-Language Tray Flags (`35+` Procedural Flags + ISO Fallback), Selection Transliteration & Clean `Win+V` Clipboard:**
+   - Displays crisp antialiased procedural vector flags for **35+ world language layouts** (`RU`, `EN`, `DE`, `FR`, `UK`, `BE`, `KK`, `PL`, `ES`, `IT`, `PT`, `NL`, `SV`, `NO`, `DA`, `FI`, `IS`, `RO`, `HU`, `BG`, `LT`, `LV`, `ET`, `CS`/`SK`, `SR`, `HR`, `SL`, `EL`, `KA`, `HY`, `AZ`, `UZ`, `TR`, `HE`, `JA`, `KO`, `ZH`, `VI`, `TH`, `HI`, `ID`, `GA`, `AR`) plus a frosted glass ISO badge fallback for any rare layout.
+   - Universal multi-layout switching & conversion via Win32 `ToUnicodeEx` (supports 2 non-English layouts or 3+ installed layouts seamlessly; fast `RU ↔ EN` bigram auto-switch stays safely scoped to `RU + EN`).
+   - **Last-word conversion** (`Pause` or `2× Left Shift`) uses atomic `SendInput` (`VK_BACK` + layout mapping) and **never touches the clipboard**; repeated presses expand across the last `2..5` words.
+   - **Selection layout conversion** (`Shift + Pause` or `2× Right Shift` for tablets/laptops without `Pause`), **Russian → Latin transliteration** (`Shift + Tab` when Russian text is selected; otherwise passes `Shift + Tab` through normally), and **CapsLock repair** (`Alt + Pause`) snapshot all HGLOBAL clipboard formats (including images and files), apply Windows 11 `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`, and `CanUploadToCloudClipboard = 0`, and restore the original clipboard bit-for-bit.
 
 4. **Dev & Code Shield + Opt-In Bigram Auto-Switch & UAC Support:**
    - Predictable **hotkey-only mode** for layout switching is active by default (zero false triggers).
@@ -40,7 +41,7 @@
 |---|---|
 | `trigger` + `Space` / `Tab` / `Enter` | Expand auto-replacement snippet (with `[cursor]` support) |
 | `Pause` or `2× Left Shift` | Convert last word (repeat for 2–5 words, or revert last auto-switch) |
-| `Shift + Pause` | Convert selected text (`RU ↔ EN`) without polluting `Win+V` |
+| `Shift + Pause` or `2× Right Shift` | Convert selected text without polluting `Win+V` (tablet-friendly!) |
 | `Shift + Tab` | Transliterate selected Russian text (`привет` → `privet`); normal `Shift+Tab` otherwise |
 | `Alt + Pause` | Fix inverted CapsLock (`hELLO` → `Hello`, `пРИВЕТ` → `Привет`) |
 
@@ -86,10 +87,11 @@ cargo build --release
    - Автоматическое восстановление хуков клавиатуры и мыши после сна, гибернации и Modern Standby (`WM_POWERBROADCAST` + проверка паузы таймера).
    - Отдельная настройка разрешает автозамену сниппетов в полях паролей (при этом автопереключение раскладки в паролях всегда отключено).
 
-3. **Флаги языков в трее (`RU` / `EN`), транслит выделенного и чистый буфер `Win+V`:**
-   - Чёткие сглаженные **флаги РФ (`RU`) и США (`EN`)** в системном трее синхронизируются в реальном времени с раскладкой активного окна (на паузе флаг приглушается с янтарной точкой).
-   - **Конвертация последнего слова** (`Pause` или двойной `Left Shift`) работает через атомарный `SendInput` и **вообще не трогает буфер обмена**; повторное нажатие `Pause` расширяет перевод на `2–5` слов.
-   - **Конвертация раскладки выделенного фрагмента** (`Shift + Pause`), **транслитерация русского выделенного текста** (`Shift + Tab`: `привет мир → privet mir`; если русский текст не выделен — работает как обычный `Shift+Tab`) и **исправление `CapsLock`** (`Alt + Pause`, `пРИВЕТ → Привет`) сохраняют все форматы буфера (включая картинки и файлы), используют флаги Windows 11 `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`, `CanUploadToCloudClipboard = 0` и восстанавливают исходный буфер бит-в-бит.
+3. **Флаги для всех языков в трее (`35+` флагов + ISO-бейдж), транслит выделенного и чистый буфер `Win+V`:**
+   - Чёткие сглаженные процедурные флаги для **35+ мировых раскладок** (`RU`, `EN`, `DE`, `FR`, `UK`, `BE`, `KK`, `PL`, `ES`, `IT`, `PT`, `NL`, `SV`, `NO`, `DA`, `FI`, `IS`, `RO`, `HU`, `BG`, `LT`, `LV`, `ET`, `CS`/`SK`, `SR`, `HR`, `SL`, `EL`, `KA`, `HY`, `AZ`, `UZ`, `TR`, `HE`, `JA`, `KO`, `ZH`, `VI`, `TH`, `HI`, `ID`, `GA`, `AR`) и стеклянный ISO-бейдж для редких языков.
+   - Универсальное переключение и перевод для 2 и 3+ установленных раскладок через Win32 `ToUnicodeEx` (включая `QWERTZ`/`AZERTY`/`Dvorak`; биграммное автопереключение безопасно ограничено парой `RU + EN`).
+   - **Конвертация последнего слова** (`Pause` или `2× Left Shift`) работает через атомарный `SendInput` и **вообще не трогает буфер обмена**; повторное нажатие расширяет перевод на `2–5` слов.
+   - **Конвертация выделенного фрагмента** (`Shift + Pause` или **`2× Right Shift`** для планшетов и ноутбуков без `Pause`), **транслитерация русского выделенного текста** (`Shift + Tab`: `привет мир → privet mir`; если русский текст не выделен — работает как обычный `Shift+Tab`) и **исправление `CapsLock`** (`Alt + Pause`, `пРИВЕТ → Привет`) сохраняют все форматы буфера (включая картинки и файлы), используют флаги Windows 11 `ExcludeClipboardContentFromMonitorProcessing`, `CanIncludeInClipboardHistory = 0`, `CanUploadToCloudClipboard = 0` и восстанавливают исходный буфер бит-в-бит.
 
 4. **Защита разработчика (`Dev Shield`), опциональный авторежим и работа в окнах Admin:**
    - По умолчанию включён предсказуемый **ручной режим по хоткею** (0 ложных срабатываний).
@@ -102,7 +104,7 @@ cargo build --release
 |---|---|
 | `триггер` + `Space` / `Tab` / `Enter` | Раскрыть автозамену (поддержка `[курсор]` и `\n`) |
 | `Pause` или `2× Left Shift` | Перевести последнее слово (повтор: `2–5` слов или откат автозамены) |
-| `Shift + Pause` | Перевести выделенный текст (`RU ↔ EN`) без мусора в `Win+V` |
+| `Shift + Pause` или `2× Right Shift` | Перевести выделенный текст без мусора в `Win+V` (удобно без клавиши `Pause`!) |
 | `Shift + Tab` | Транслитерировать выделенный русский текст (`привет` → `privet`); иначе обычный `Shift+Tab` |
 | `Alt + Pause` | Исправить `CapsLock` (`пРИВЕТ` → `Привет`, `hELLO` → `Hello`) |
 

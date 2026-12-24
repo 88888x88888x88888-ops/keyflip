@@ -209,11 +209,16 @@ pub fn create_caret_hud_window() -> *mut c_void {
 }
 
 pub fn show_caret_badge(hwnd: *mut c_void, x: i32, y: i32, to_ru: bool) {
+    let label = if to_ru { "RU" } else { "EN" };
+    show_caret_badge_code(hwnd, x, y, label, to_ru);
+}
+
+pub fn show_caret_badge_code(hwnd: *mut c_void, x: i32, y: i32, code: &str, use_mint: bool) {
     if hwnd.is_null() {
         return;
     }
     let mut canvas = Canvas32::new(HUD_W, HUD_H, RgbaCol::rgba(0, 0, 0, 0));
-    let accent = if to_ru { ACCENT_MINT } else { ACCENT_SKY };
+    let accent = if use_mint { ACCENT_MINT } else { ACCENT_SKY };
     let border = RgbaCol::rgba(accent.r, accent.g, accent.b, 190);
     canvas.fill_round_rect(
         Rect::new(0, 0, HUD_W, HUD_H),
@@ -222,10 +227,10 @@ pub fn show_caret_badge(hwnd: *mut c_void, x: i32, y: i32, to_ru: bool) {
         Some(border),
     );
     canvas.fill_circle(10.0, HUD_H as f32 * 0.5, 3.0, Some(accent), None);
-    let label = if to_ru { "RU" } else { "EN" };
+    let label: String = code.to_ascii_uppercase().chars().take(2).collect();
     canvas.draw_text(
         Rect::new(15, 0, HUD_W - 4, HUD_H),
-        label,
+        &label,
         12,
         700,
         true,

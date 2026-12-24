@@ -18,6 +18,9 @@ const SMTO_ABORTIFHUNG: u32 = 0x0002;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 const MONITOR_DEFAULTTONEAREST: u32 = 2;
 
+const LOCALE_SISO639LANGNAME: u32 = 0x0059;
+const LOCALE_SLOCALIZEDLANGUAGENAME: u32 = 0x006F;
+
 const LANG_RUSSIAN: u16 = 0x0419;
 const LANG_ENGLISH_US: u16 = 0x0409;
 
@@ -65,6 +68,15 @@ extern "system" {
     fn GetGUIThreadInfo(id_thread: u32, pgui: *mut GuiThreadInfo) -> i32;
     fn GetKeyboardLayout(id_thread: u32) -> Hkl;
     fn GetKeyboardLayoutList(n_buff: i32, lp_list: *mut Hkl) -> i32;
+    fn ToUnicodeEx(
+        w_virt_key: u32,
+        w_scan_code: u32,
+        lp_key_state: *const u8,
+        pwsz_buff: *mut u16,
+        cch_buff: i32,
+        w_flags: u32,
+        dwhkl: Hkl,
+    ) -> i32;
     fn PostMessageW(hwnd: Hwnd, msg: u32, w_param: usize, l_param: isize) -> i32;
     fn SendMessageTimeoutW(
         hwnd: Hwnd,
@@ -92,6 +104,7 @@ extern "system" {
         lpdw_size: *mut u32,
     ) -> i32;
     fn CloseHandle(h_object: *mut c_void) -> i32;
+    fn GetLocaleInfoW(locale: u32, lc_type: u32, lp_lc_data: *mut u16, cch_data: i32) -> i32;
 }
 
 pub fn is_sensitive_process(proc_name: &str) -> bool {
@@ -230,7 +243,7 @@ pub fn is_win32_password_edit() -> bool {
     }
 }
 
-pub fn is_current_layout_ru() -> bool {
+pub fn active_layout_hkl() -> Hkl {
     unsafe {
         let mut gti = GuiThreadInfo {
             cb_size: std::mem::size_of::<GuiThreadInfo>() as u32,
@@ -253,36 +266,148 @@ pub fn is_current_layout_ru() -> bool {
                 GetWindowThreadProcessId(fg, null_mut())
             }
         };
-        let hkl = GetKeyboardLayout(tid);
-        ((hkl as usize) & 0x03FF) as u16 == 0x0019
+        GetKeyboardLayout(tid)
     }
 }
 
-pub fn switch_active_layout(to_ru: bool) -> bool {
-    let target_primary: u16 = if to_ru { 0x0019 } else { 0x0009 };
-    let preferred_full: u16 = if to_ru { LANG_RUSSIAN } else { LANG_ENGLISH_US };
+pub fn installed_layouts() -> Vec<Hkl> {
     unsafe {
         let count = GetKeyboardLayoutList(0, null_mut());
         if count <= 0 || count > 64 {
-            return false;
+            return Vec::new();
         }
         let mut list = vec![0isize; count as usize];
         let got = GetKeyboardLayoutList(count, list.as_mut_ptr());
-        let slice = &list[..got.max(0) as usize];
-        let hkl = slice
-            .iter()
-            .copied()
-            .find(|&h| ((h as usize) & 0xFFFF) as u16 == preferred_full)
-            .or_else(|| {
-                slice
-                    .iter()
-                    .copied()
-                    .find(|&h| ((h as usize) & 0x03FF) as u16 == target_primary)
-            });
-        let Some(target_hkl) = hkl else {
-            return false;
-        };
+        list.truncate(got.max(0) as usize);
+        list
+    }
+}
 
+pub fn next_layout_hkl(current: Hkl) -> Option<Hkl> {
+    let list = installed_layouts();
+    if list.len() < 2 {
+        return None;
+    }
+    let cur_lang = (current as usize) & 0xFFFF;
+    if let Some(pos) = list.iter().position(|&h| ((h as usize) & 0xFFFF) == cur_lang) {
+        return Some(list[(pos + 1) % list.len()]);
+    }
+    list.first().copied()
+}
+
+pub fn is_hkl_ru(hkl: Hkl) -> bool {
+    ((hkl as usize) & 0x03FF) as u16 == 0x0019
+}
+
+pub fn is_hkl_en(hkl: Hkl) -> bool {
+    ((hkl as usize) & 0x03FF) as u16 == 0x0009
+}
+
+pub fn is_ru_en_pair_only() -> bool {
+    let list = installed_layouts();
+    list.len() == 2
+        && list.iter().any(|&h| is_hkl_ru(h))
+        && list.iter().any(|&h| is_hkl_en(h))
+}
+
+/// Returns uppercase 2-letter ISO 639-1 code for a Windows HKL (e.g. "RU", "EN", "DE", "UK").
+pub fn layout_lang_code(hkl: Hkl) -> String {
+    let lcid = ((hkl as usize) & 0xFFFF) as u32;
+    if lcid == 0 {
+        return "EN".to_string();
+    }
+    unsafe {
+        let mut buf = [0u16; 16];
+        let len = GetLocaleInfoW(lcid, LOCALE_SISO639LANGNAME, buf.as_mut_ptr(), buf.len() as i32);
+        if len > 1 {
+            let s = String::from_utf16_lossy(&buf[..(len - 1) as usize]);
+            let up = s.trim().to_ascii_uppercase();
+            if !up.is_empty() {
+                return up.chars().take(2).collect();
+            }
+        }
+    }
+    if is_hkl_ru(hkl) {
+        "RU".to_string()
+    } else {
+        "EN".to_string()
+    }
+}
+
+/// Returns localized display name for a Windows HKL (falls back to ISO code).
+pub fn layout_display_name(hkl: Hkl) -> String {
+    let lcid = ((hkl as usize) & 0xFFFF) as u32;
+    let code = layout_lang_code(hkl);
+    if lcid != 0 {
+        unsafe {
+            let mut buf = [0u16; 64];
+            let len = GetLocaleInfoW(
+                lcid,
+                LOCALE_SLOCALIZEDLANGUAGENAME,
+                buf.as_mut_ptr(),
+                buf.len() as i32,
+            );
+            if len > 1 {
+                let s = String::from_utf16_lossy(&buf[..(len - 1) as usize]);
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    return format!("{code} — {trimmed}");
+                }
+            }
+        }
+    }
+    code
+}
+
+/// Translates a physical keystroke (`vk`, `scan`, `shift`, `caps`) into a character in `target_hkl`.
+pub fn translate_key_for_hkl(
+    vk: u16,
+    scan: u16,
+    shift: bool,
+    caps: bool,
+    target_hkl: Hkl,
+) -> Option<char> {
+    if target_hkl == 0 {
+        return None;
+    }
+    let mut state = [0u8; 256];
+    if shift {
+        state[0x10] = 0x80; // VK_SHIFT
+    }
+    if caps {
+        state[0x14] = 0x01; // VK_CAPITAL
+    }
+    let mut out = [0u16; 8];
+    // Flag 0x04 = do not alter dead-key keyboard state (Windows 10 1607+)
+    let ret = unsafe {
+        ToUnicodeEx(
+            vk as u32,
+            scan as u32,
+            state.as_ptr(),
+            out.as_mut_ptr(),
+            out.len() as i32,
+            0x04,
+            target_hkl,
+        )
+    };
+    if ret == 1 {
+        let ch = char::from_u32(out[0] as u32)?;
+        if !ch.is_control() {
+            return Some(ch);
+        }
+    }
+    None
+}
+
+pub fn is_current_layout_ru() -> bool {
+    is_hkl_ru(active_layout_hkl())
+}
+
+pub fn switch_to_hkl(target_hkl: Hkl) -> bool {
+    if target_hkl == 0 {
+        return false;
+    }
+    unsafe {
         let fg = GetForegroundWindow();
         if fg.is_null() {
             return false;
@@ -302,13 +427,35 @@ pub fn switch_active_layout(to_ru: bool) -> bool {
             if !gti.hwnd_focus.is_null() {
                 PostMessageW(gti.hwnd_focus, WM_INPUTLANGCHANGEREQUEST, 0, target_hkl);
             }
-            if !gti.hwnd_active.is_null() && gti.hwnd_active != gti.hwnd_focus && gti.hwnd_active != fg {
+            if !gti.hwnd_active.is_null()
+                && gti.hwnd_active != gti.hwnd_focus
+                && gti.hwnd_active != fg
+            {
                 PostMessageW(gti.hwnd_active, WM_INPUTLANGCHANGEREQUEST, 0, target_hkl);
             }
         }
         PostMessageW(fg, WM_INPUTLANGCHANGEREQUEST, 0, target_hkl);
         true
     }
+}
+
+pub fn switch_active_layout(to_ru: bool) -> bool {
+    let target_primary: u16 = if to_ru { 0x0019 } else { 0x0009 };
+    let preferred_full: u16 = if to_ru { LANG_RUSSIAN } else { LANG_ENGLISH_US };
+    let list = installed_layouts();
+    let hkl = list
+        .iter()
+        .copied()
+        .find(|&h| ((h as usize) & 0xFFFF) as u16 == preferred_full)
+        .or_else(|| {
+            list.iter()
+                .copied()
+                .find(|&h| ((h as usize) & 0x03FF) as u16 == target_primary)
+        });
+    if let Some(target_hkl) = hkl {
+        return switch_to_hkl(target_hkl);
+    }
+    false
 }
 
 /// Returns screen coordinates near the active text caret, falling back to cursor position.

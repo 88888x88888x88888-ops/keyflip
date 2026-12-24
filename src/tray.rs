@@ -5,7 +5,7 @@
 #![cfg(windows)]
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
 use std::fs;
 use std::path::PathBuf;
@@ -30,16 +30,17 @@ use crate::flyout_ui::{
     FLYOUT_WIDTH,
 };
 use crate::focus::{
-    get_caret_screen_pos, is_current_layout_ru, switch_active_layout, ContextMonitor,
+    active_layout_hkl, get_caret_screen_pos, installed_layouts, is_current_layout_ru, is_hkl_ru,
+    layout_display_name, layout_lang_code, switch_active_layout, switch_to_hkl, ContextMonitor,
 };
 use crate::glass::{apply_frosted_backdrop, Rect};
 use crate::hook::{
     install_hooks, with_hook_runtime, InstalledHooks, WM_APP_AUTO_CONVERT, WM_APP_CONVERT_SELECTION,
     WM_APP_CONVERT_WORD, WM_APP_EXPAND_SNIPPET, WM_APP_FIX_CAPS, WM_APP_TRANSLIT_SELECTION,
 };
-use crate::hud::{create_caret_hud_window, play_tactile_cue, show_caret_badge};
+use crate::hud::{create_caret_hud_window, play_tactile_cue, show_caret_badge, show_caret_badge_code};
 use crate::i18n::{strings, Lang};
-use crate::icon::{create_tray_icon, TrayIconKind};
+use crate::icon::{create_layout_flag_icon, create_tray_icon, TrayIconKind};
 use crate::injector::{
     convert_selection, expand_snippet, replay_shift_tab, replace_last_word, SelectionMode,
 };
@@ -93,6 +94,8 @@ const IDM_TOGGLE_AUTO: usize = 1007;
 const IDM_TOGGLE_SNIPPETS: usize = 1008;
 const IDM_IMPORT_PUNTO: usize = 1009;
 const IDM_EDITOR: usize = 1010;
+const IDM_LAYOUT_BASE: usize = 1500;
+const MAX_MENU_LAYOUTS: usize = 24;
 const IDM_SNIPPET_BASE: usize = 2000;
 const MAX_MENU_SNIPPETS: usize = 45;
 
@@ -476,6 +479,7 @@ struct TrayIcons {
     flag_en_paused: Hicon,
     sigil: Hicon,
     sigil_paused: Hicon,
+    flags_cache: Mutex<HashMap<(String, bool), Hicon>>,
 }
 
 impl TrayIcons {
@@ -487,22 +491,29 @@ impl TrayIcons {
             flag_en_paused: create_tray_icon(TrayIconKind::FlagEn, true),
             sigil: create_tray_icon(TrayIconKind::Sigil, false),
             sigil_paused: create_tray_icon(TrayIconKind::Sigil, true),
+            flags_cache: Mutex::new(HashMap::new()),
         }
     }
 
-    fn pick(&self, is_ru: bool, paused: bool, use_flags: bool) -> Hicon {
-        if use_flags {
-            match (is_ru, paused) {
-                (true, false) => self.flag_ru,
-                (true, true) => self.flag_ru_paused,
-                (false, false) => self.flag_en,
-                (false, true) => self.flag_en_paused,
-            }
-        } else if paused {
-            self.sigil_paused
-        } else {
-            self.sigil
+    fn pick_code(&self, code: &str, paused: bool, use_flags: bool) -> Hicon {
+        if !use_flags {
+            return if paused { self.sigil_paused } else { self.sigil };
         }
+        let up = code.to_ascii_uppercase();
+        if up == "RU" {
+            return if paused { self.flag_ru_paused } else { self.flag_ru };
+        }
+        if up == "EN" {
+            return if paused { self.flag_en_paused } else { self.flag_en };
+        }
+        let key = (up.clone(), paused);
+        let mut cache = self.flags_cache.lock().unwrap();
+        if let Some(&h) = cache.get(&key) {
+            return h;
+        }
+        let h = create_layout_flag_icon(&up, paused);
+        cache.insert(key, h);
+        h
     }
 
     fn destroy_all(&self) {
@@ -515,6 +526,12 @@ impl TrayIcons {
                 self.sigil,
                 self.sigil_paused,
             ] {
+                if !h.is_null() {
+                    DestroyIcon(h);
+                }
+            }
+            let mut cache = self.flags_cache.lock().unwrap();
+            for (_, h) in cache.drain() {
                 if !h.is_null() {
                     DestroyIcon(h);
                 }
@@ -555,7 +572,7 @@ struct AppState {
     icons: TrayIcons,
     taskbar_created_msg: Mutex<u32>,
     last_priv_ui: AtomicBool,
-    last_tray_state: Mutex<(bool, bool, bool)>,
+    last_tray_state: Mutex<(String, bool, bool)>,
     last_fg_hwnd: AtomicUsize,
     poll_ticks: AtomicUsize,
     last_timer_tick: Mutex<Instant>,
@@ -647,12 +664,12 @@ impl AppState {
         }
     }
 
-    fn current_tray_state(&self) -> (bool, bool, bool) {
-        let is_ru = is_current_layout_ru();
+    fn current_tray_state(&self) -> (String, bool, bool) {
+        let code = layout_lang_code(active_layout_hkl());
         let paused = self.app_paused.load(Ordering::Relaxed)
             || self.ctx_monitor.privacy_paused.load(Ordering::Relaxed);
         let flags = self.tray_flag_icons.load(Ordering::Relaxed);
-        (is_ru, paused, flags)
+        (code, paused, flags)
     }
 
     fn refresh_tray_icon(&self) {
@@ -661,8 +678,8 @@ impl AppState {
             return;
         }
         let state = self.current_tray_state();
-        *self.last_tray_state.lock().unwrap() = state;
-        let h_icon = self.icons.pick(state.0, state.1, state.2);
+        *self.last_tray_state.lock().unwrap() = state.clone();
+        let h_icon = self.icons.pick_code(&state.0, state.1, state.2);
         let lang = *self.lang.lock().unwrap();
         let mut nid: NotifyIconDataW = unsafe { std::mem::zeroed() };
         nid.cb_size = std::mem::size_of::<NotifyIconDataW>() as u32;
@@ -692,8 +709,8 @@ impl AppState {
             return;
         }
         let state = self.current_tray_state();
-        *self.last_tray_state.lock().unwrap() = state;
-        let h_icon = self.icons.pick(state.0, state.1, state.2);
+        *self.last_tray_state.lock().unwrap() = state.clone();
+        let h_icon = self.icons.pick_code(&state.0, state.1, state.2);
         let lang = *self.lang.lock().unwrap();
         let mut nid: NotifyIconDataW = unsafe { std::mem::zeroed() };
         nid.cb_size = std::mem::size_of::<NotifyIconDataW>() as u32;
@@ -793,6 +810,17 @@ impl AppState {
         }
         if self.sound_enabled.load(Ordering::Relaxed) {
             play_tactile_cue(to_ru);
+        }
+    }
+
+    fn notify_conversion_feedback_code(&self, code: &str, use_mint: bool) {
+        if self.caret_hud_enabled.load(Ordering::Relaxed) {
+            let (cx, cy) = get_caret_screen_pos();
+            let hud = *self.caret_hud_hwnd.lock().unwrap();
+            show_caret_badge_code(hud, cx, cy, code, use_mint);
+        }
+        if self.sound_enabled.load(Ordering::Relaxed) {
+            play_tactile_cue(use_mint);
         }
     }
 
@@ -1161,10 +1189,14 @@ extern "system" fn tray_wnd_proc(
         }
         WM_APP_CONVERT_WORD => {
             if let Some(app) = get_app() {
-                let plan_opt = with_hook_runtime(|rt| rt.prepare_manual_convert()).flatten();
-                if let Some(plan) = plan_opt {
+                let res_opt = with_hook_runtime(|rt| rt.prepare_manual_convert()).flatten();
+                if let Some((plan, target_hkl)) = res_opt {
                     replace_last_word(plan.backspace_count, &plan.replacement);
-                    switch_active_layout(plan.target_is_ru);
+                    if target_hkl != 0 {
+                        switch_to_hkl(target_hkl);
+                    } else {
+                        switch_active_layout(plan.target_is_ru);
+                    }
                     app.sync_tray_icon_if_needed();
                     if plan.is_undo {
                         if let Some(tok) = plan.undone_original {
@@ -1172,7 +1204,12 @@ extern "system" fn tray_wnd_proc(
                             app.repaint_flyout_if_visible();
                         }
                     }
-                    app.notify_conversion_feedback(plan.target_is_ru);
+                    if target_hkl != 0 {
+                        let code = layout_lang_code(target_hkl);
+                        app.notify_conversion_feedback_code(&code, is_hkl_ru(target_hkl));
+                    } else {
+                        app.notify_conversion_feedback(plan.target_is_ru);
+                    }
                 }
             }
             return 0;
@@ -1318,6 +1355,21 @@ extern "system" fn tray_wnd_proc(
                     return 0;
                 }
 
+                if cmd >= IDM_LAYOUT_BASE && cmd < IDM_LAYOUT_BASE + MAX_MENU_LAYOUTS {
+                    let idx = cmd - IDM_LAYOUT_BASE;
+                    if let Some(&hkl) = installed_layouts().get(idx) {
+                        let target = app.menu_target_hwnd.load(Ordering::Relaxed) as Hwnd;
+                        unsafe {
+                            if !target.is_null() {
+                                SetForegroundWindow(target);
+                            }
+                        }
+                        switch_to_hkl(hkl);
+                        app.sync_tray_icon_if_needed();
+                    }
+                    return 0;
+                }
+
                 match cmd {
                     IDM_LAYOUT_RU => {
                         let target = app.menu_target_hwnd.load(Ordering::Relaxed) as Hwnd;
@@ -1423,20 +1475,36 @@ fn show_tray_menu(hwnd: Hwnd, app: &AppState, snippets_only: bool) {
             return;
         }
 
-        let ru_w = to_wide(s.menu_ru);
-        let en_w = to_wide(s.menu_en);
-        AppendMenuW(
-            hmenu,
-            MF_STRING | if is_ru { MF_CHECKED } else { 0 },
-            IDM_LAYOUT_RU,
-            ru_w.as_ptr(),
-        );
-        AppendMenuW(
-            hmenu,
-            MF_STRING | if !is_ru { MF_CHECKED } else { 0 },
-            IDM_LAYOUT_EN,
-            en_w.as_ptr(),
-        );
+        let layouts = installed_layouts();
+        let cur_lang = (active_layout_hkl() as usize) & 0xFFFF;
+        if layouts.is_empty() {
+            let ru_w = to_wide(s.menu_ru);
+            let en_w = to_wide(s.menu_en);
+            AppendMenuW(
+                hmenu,
+                MF_STRING | if is_ru { MF_CHECKED } else { 0 },
+                IDM_LAYOUT_RU,
+                ru_w.as_ptr(),
+            );
+            AppendMenuW(
+                hmenu,
+                MF_STRING | if !is_ru { MF_CHECKED } else { 0 },
+                IDM_LAYOUT_EN,
+                en_w.as_ptr(),
+            );
+        } else {
+            for (i, &hkl) in layouts.iter().take(MAX_MENU_LAYOUTS).enumerate() {
+                let checked = ((hkl as usize) & 0xFFFF) == cur_lang;
+                let label = layout_display_name(hkl);
+                let lw = to_wide(&label);
+                AppendMenuW(
+                    hmenu,
+                    MF_STRING | if checked { MF_CHECKED } else { 0 },
+                    IDM_LAYOUT_BASE + i,
+                    lw.as_ptr(),
+                );
+            }
+        }
         AppendMenuW(hmenu, MF_SEPARATOR, 0, null());
 
         let auto_w = to_wide(s.menu_auto_switch);
@@ -1609,7 +1677,8 @@ pub fn run_app() {
     );
 
     let icons = TrayIcons::create_all();
-    let initial_icon = icons.pick(is_current_layout_ru(), false, cfg.tray_flag_icons);
+    let initial_code = layout_lang_code(active_layout_hkl());
+    let initial_icon = icons.pick_code(&initial_code, false, cfg.tray_flag_icons);
 
     let app = Box::new(AppState {
         config: Mutex::new(cfg.clone()),
@@ -1643,7 +1712,7 @@ pub fn run_app() {
         icons,
         taskbar_created_msg: Mutex::new(0),
         last_priv_ui: AtomicBool::new(false),
-        last_tray_state: Mutex::new((is_current_layout_ru(), false, cfg.tray_flag_icons)),
+        last_tray_state: Mutex::new((initial_code, false, cfg.tray_flag_icons)),
         last_fg_hwnd: AtomicUsize::new(unsafe { GetForegroundWindow() } as usize),
         poll_ticks: AtomicUsize::new(0),
         last_timer_tick: Mutex::new(Instant::now()),
