@@ -1,0 +1,22 @@
+# Demo auto-replacement snippets for KeyFlip (no personal data).
+# Copy to %APPDATA%\KeyFlip\snippets.toml to use as a starter list.
+
+[[snippet]]
+trigger = "Су"
+replacement = "С уважением,\n[курсор]"
+
+[[snippet]]
+trigger = "br"
+replacement = "Best regards,\n[курсор]"
+
+[[snippet]]
+trigger = "addr"
+replacement = "123 Example St, Suite 400"
+
+[[snippet]]
+trigger = "mail"
+replacement = "name@example.com"
+
+[[snippet]]
+trigger = "tel"
+replacement = "+7 (999) 000-00-00"

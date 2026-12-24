@@ -1,0 +1,13 @@
+[package]
+name = "keyflip"
+version = "0.3.2"
+edition = "2021"
+description = "KeyFlip — Private Zero-Network Keyboard Layout Switcher & Converter (RU <-> EN) for Windows 11."
+
+[dependencies]
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+codegen-units = 1
